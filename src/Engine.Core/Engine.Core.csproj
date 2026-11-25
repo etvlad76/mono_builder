@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Engine.Core: game rules, state machines, world data, simulation timing.
+    Deliberately has zero PackageReferences (guarded by VerifyCoreBoundary in Directory.Build.targets).
+  -->
+  <PropertyGroup>
+    <RootNamespace>Engine.Core</RootNamespace>
+    <AssemblyName>Engine.Core</AssemblyName>
+  </PropertyGroup>
+
+</Project>

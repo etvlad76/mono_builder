@@ -1,0 +1,53 @@
+{
+  "id": "elder_intro",
+  "start": "greet",
+  "speed": 45,
+  "speakers": {
+    "elder": { "name": "ELDER WYNN", "skinId": "proc:elder" }
+  },
+  "nodes": {
+    "greet": {
+      "speaker": "elder",
+      "text": "Traveller! A fine night to be out walking. Mind the crates by the east wall, they stack taller than they look.",
+      "effects": [ { "setFlag": "met_elder" } ],
+      "next": "offer"
+    },
+    "offer": {
+      "speaker": "elder",
+      "text": "Take an apple for the road. I have more than I can eat before they turn.",
+      "choices": [
+        { "text": "Thank you, I will.", "next": "given" },
+        { "text": "You keep it, elder.", "next": "declined" },
+        { "text": "About that apple... could I have another?", "next": "more", "needsItem": "apple" },
+        { "text": "Seen any slimes lately?", "next": "slimes" }
+      ]
+    },
+    "given": {
+      "speaker": "elder",
+      "text": "Three of them. Eat one now, the road south is longer than the map says.",
+      "effects": [ { "giveItem": "apple", "amount": 3 } ],
+      "next": "done"
+    },
+    "more": {
+      "speaker": "elder",
+      "text": "Hungry still? Here, two more. Do not tell the whole village.",
+      "effects": [ { "giveItem": "apple", "amount": 2 } ],
+      "next": "done"
+    },
+    "declined": {
+      "speaker": "elder",
+      "text": "Stubborn, like your father. The offer stands if you change your mind.",
+      "next": "done"
+    },
+    "slimes": {
+      "speaker": "elder",
+      "text": "Two by the well, and one that thinks it is a crate. They are harmless, mostly.",
+      "effects": [ { "setFlag": "knows_slimes" } ],
+      "next": "done"
+    },
+    "done": {
+      "speaker": "elder",
+      "text": "Come back before dark. The gate shuts early this time of year."
+    }
+  }
+}

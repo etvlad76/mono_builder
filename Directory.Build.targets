@@ -1,0 +1,14 @@
+<Project>
+
+  <!--
+    Enforces the two-project boundary described in AGENTS.md:
+    Engine.Core is pure C# and must never take a game/render dependency.
+    Source-level `using Microsoft.Xna.Framework` already fails to compile there
+    (CS0246); this target closes the other door, a PackageReference.
+  -->
+  <Target Name="VerifyCoreBoundary" BeforeTargets="Build" Condition="'$(MSBuildProjectName)' == 'Engine.Core'">
+    <Error Condition="'@(PackageReference)' != ''"
+           Text="Engine.Core must stay pure C#: no PackageReference is allowed (found: @(PackageReference)). Put rendering/input/audio dependencies in Engine.Runtime." />
+  </Target>
+
+</Project>
