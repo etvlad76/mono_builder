@@ -11,4 +11,5 @@ public readonly record struct ActorSpawn(
     string? SkinId = null,
     int Layer = 0,
     string Name = "",
-    string DialogueId = "");
+    string DialogueId = "",
+    TriggerZone? Trigger = null);

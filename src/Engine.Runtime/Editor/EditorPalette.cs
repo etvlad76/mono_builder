@@ -52,6 +52,7 @@ public sealed class EditorPalette
         new("ACTORS", "slime", EditorTool.Actor, TypeId: "slime", SkinId: "proc:slime"),
         new("ACTORS", "crate", EditorTool.Actor, TypeId: "crate", SkinId: "proc:crate"),
         new("ACTORS", "npc", EditorTool.Actor, TypeId: "npc", SkinId: "proc:slime"),
+        new("ACTORS", "trigger", EditorTool.Actor, TypeId: "trigger", SkinId: "proc:trigger"),
     };
 
     public IReadOnlyList<PaletteItem> Items => Stamps;

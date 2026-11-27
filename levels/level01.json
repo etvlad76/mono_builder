@@ -102,6 +102,21 @@
       "facing": "Down",
       "state": "idle",
       "layer": 0
+    },
+    {
+      "name": "intro_trigger",
+      "typeId": "trigger",
+      "skinId": "proc:trigger",
+      "x": 624,
+      "y": 304,
+      "facing": "Down",
+      "state": "idle",
+      "layer": 0,
+      "trigger": {
+        "cutscene": "intro",
+        "size": [1, 1],
+        "once": true
+      }
     }
   ]
 }

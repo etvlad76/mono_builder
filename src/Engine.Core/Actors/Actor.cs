@@ -26,6 +26,7 @@ public sealed class Actor
         Facing = spawn.Facing;
         Layer = spawn.Layer;
         DialogueId = spawn.DialogueId ?? string.Empty;
+        Trigger = spawn.Trigger;
         _position = spawn.Position;
         _renderPosition = new Interpolated2(spawn.Position);
         Animation = new ActorAnimator(spawn.Position);
@@ -84,6 +85,13 @@ public sealed class Actor
     /// Interacting with this actor opens that conversation; empty means it says nothing.
     /// </summary>
     public string DialogueId { get; set; }
+
+    /// <summary>
+    /// Authored cutscene zone for this actor, or null when it is not a trigger. Walking the player
+    /// into the zone starts <see cref="TriggerZone.CutsceneId"/>; the zone is drawn as an outline in
+    /// the editor so an invisible trigger is still visible while authoring it.
+    /// </summary>
+    public TriggerZone? Trigger { get; set; }
 
     /// <summary>Draw/sort layer. Higher draws later.</summary>
     public int Layer { get; set; }

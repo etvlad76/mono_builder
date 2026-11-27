@@ -2,6 +2,7 @@ using Engine.Core.Actors;
 using Engine.Core.Animation;
 using Engine.Core.Assets;
 using Engine.Core.Audio;
+using Engine.Core.Cutscene;
 using Engine.Core.Dialogue;
 using Engine.Core.Maths;
 using Engine.Core.Serialization;
@@ -78,6 +79,21 @@ public static class SelfTest
         Run("audio mix: gains clamp and mutes silence a bus", AudioMixClampsAndMutes);
         Run("procedural audio: wav header and beat grid", ProceduralAudioGrid);
         Run("audio director: beat, bar and scheduled callbacks", AudioDirectorBeatEvents);
+        Run("cutscene json: steps, defaults and nesting", CutsceneJsonParses);
+        Run("cutscene json: structural mistakes are loud", CutsceneJsonRejectsMistakes);
+        Run("cutscene runner: steps run in authored order", CutsceneRunsInOrder);
+        Run("cutscene runner: parallel steps overlap and end with the slowest", CutsceneParallelOverlaps);
+        Run("cutscene runner: any-mode ends at the first child", CutsceneParallelAnyMode);
+        Run("cutscene runner: say blocks until the dialogue closes", CutsceneSayWaitsForDialogue);
+        Run("cutscene runner: move walks to the cell centre and faces", CutsceneMoveActorWalks);
+        Run("cutscene runner: camera pan lands on the cell", CutsceneCameraPan);
+        Run("cutscene runner: a missing actor is reported, not hung", CutsceneMissingActorFails);
+        Run("cutscene runner: replaying starts from the first step", CutsceneReplaysFromStart);
+        Run("cutscene json: the shipped demo cutscene loads", DemoCutsceneLoads);
+        Run("level json: a trigger block round trips", LevelTriggerRoundTrip);
+        Run("editor: cutscene ids resolve and refuse paths", EditorCutsceneValidation);
+        Run("cutscene triggers: a zone fires once per entry", TriggerZoneFiresOncePerEntry);
+        Run("level json: the shipped level carries its trigger", ShippedLevelCarriesTrigger);
 
         Console.WriteLine("---------------------");
         Console.WriteLine($"{_passed} passed, {Failures.Count} failed");
@@ -558,6 +574,7 @@ public static class SelfTest
 
         Check(ProceduralSkinGenerator.StyleFromName("slime") == SkinBodyStyle.Blob, "slime should draw as a blob");
         Check(ProceduralSkinGenerator.StyleFromName("crate") == SkinBodyStyle.Box, "crate should draw as a box");
+        Check(ProceduralSkinGenerator.StyleFromName("trigger") == SkinBodyStyle.Box, "a trigger should draw as a box");
         Check(ProceduralSkinGenerator.StyleFromName("hero") == SkinBodyStyle.Humanoid, "hero should draw as a humanoid");
     }
 
@@ -1544,6 +1561,486 @@ public static class SelfTest
         for (var i = 0; i < characters; i++)
         {
             inspector.Backspace();
+        }
+    }
+
+    private static void CutsceneJsonParses()
+    {
+        const string json = """
+        {
+          // Hand-written files keep comments and trailing commas.
+          "id": "intro",
+          "steps": [
+            { "type": "say", "dialogue": "intro_line" },
+            { "type": "moveActor", "actor": "player", "to": [10, 8] },
+            {
+              "type": "parallel",
+              "steps": [
+                { "type": "faceActor", "actor": "elder", "facing": "left" },
+                {
+                  "type": "sequence",
+                  "steps": [
+                    { "type": "wait", "seconds": 0.5 },
+                    { "type": "setFlag", "flag": "met_elder" },
+                  ]
+                }
+              ]
+            },
+            { "type": "cameraPan", "to": [12, 8] },
+          ]
+        }
+        """;
+
+        var script = CutsceneJson.Deserialize(json);
+
+        Check(script.Id == "intro", $"id should round trip, got '{script.Id}'");
+        Check(script.Steps.Count == 4, $"expected 4 top-level steps, got {script.Steps.Count}");
+        Check(script.Steps[0] is SayStep { Dialogue: "intro_line", Node: null }, "say should parse without a node");
+        Check(
+            script.Steps[1] is MoveActorStep { Actor: "player" } move
+            && move.To == new GridPos(10, 8)
+            && Math.Abs(move.Speed - CutsceneDefaults.MoveSpeed) < 0.001f,
+            "moveActor should carry its cell and default its speed");
+
+        var parallel = script.Steps[2] as ParallelStep;
+        Check(
+            parallel is { Mode: ParallelMode.All } && parallel.Steps.Count == 2,
+            "parallel should keep both children and default to all");
+        Check(
+            parallel!.Steps[1] is SequenceStep { Steps.Count: 2 },
+            "a sequence nested inside a parallel group should keep its steps");
+        Check(
+            script.Steps[3] is CameraPanStep pan
+            && pan.To == new GridPos(12, 8)
+            && Math.Abs(pan.Seconds - CutsceneDefaults.CameraPanSeconds) < 0.001f,
+            "cameraPan should default its duration");
+    }
+
+    private static void CutsceneJsonRejectsMistakes()
+    {
+        RejectFormat("""{ "steps": [ [ { "type": "wait", "seconds": 1 } ] ] }""", "an array step should be refused");
+        RejectFormat("""{ "steps": [ { "type": "dance" } ] }""", "an unknown step type should be refused");
+        RejectFormat("""{ "steps": [ { "type": "moveActor", "to": [1, 2] } ] }""", "a moveActor without an actor should be refused");
+        RejectFormat("""{ "steps": [ { "type": "moveActor", "actor": "a", "to": [1] } ] }""", "a half cell pair should be refused");
+        RejectFormat("""{ "steps": [ { "type": "faceActor", "actor": "a", "facing": "sideways" } ] }""", "an unknown facing should be refused");
+        RejectFormat("""{ "steps": [ { "type": "wait" } ] }""", "a wait without seconds should be refused");
+        RejectFormat("""{ "steps": [] }""", "an empty cutscene should be refused");
+        RejectFormat("""{ "id": "x" }""", "a cutscene without steps should be refused");
+        RejectFormat("""[ { "type": "wait", "seconds": 1 } ]""", "a non-object root should be refused");
+
+        var message = FormatMessage(
+            """{ "steps": [ { "type": "wait", "seconds": 1 }, { "type": "moveActor", "to": [1, 2] } ] }""");
+
+        Check(message.Contains("steps[1]"), $"the error should name the step path, got: {message}");
+    }
+
+    private static void CutsceneRunsInOrder()
+    {
+        var host = new FakeCutsceneHost();
+        var runner = new CutsceneRunner(
+            CutsceneJson.Deserialize("""
+            { "steps": [
+                { "type": "setFlag", "flag": "a" },
+                { "type": "wait", "seconds": 0.5 },
+                { "type": "setFlag", "flag": "b" }
+            ]}
+            """),
+            host);
+
+        runner.Begin();
+        Check(runner.Running && !runner.Finished, "a cutscene runs after begin");
+
+        runner.Tick(0.25);
+        Check(host.Vars.GetFlag("a"), "the first step should have landed on the first tick");
+        Check(!host.Vars.GetFlag("b") && runner.Running, "the last step must wait for the wait step");
+
+        runner.Tick(0.25);
+        Check(host.Vars.GetFlag("b") && runner.Finished, "the rest of the half second should run the last step");
+        Check(runner.Error is null, $"a clean run reports no error, got '{runner.Error}'");
+        Check(Math.Abs(runner.Elapsed - 0.5) < 0.001, $"elapsed should count simulated time, got {runner.Elapsed}");
+    }
+
+    private static void CutsceneParallelOverlaps()
+    {
+        var host = new FakeCutsceneHost();
+        var player = SpawnNamed(host.Actors, "player", Vec2.Zero);
+        var elder = SpawnNamed(host.Actors, "elder", Vec2.Zero);
+
+        var runner = new CutsceneRunner(
+            CutsceneJson.Deserialize("""
+            { "steps": [
+                { "type": "parallel", "steps": [
+                    { "type": "moveActor", "actor": "player", "to": [4, 0], "speed": 64 },
+                    { "type": "moveActor", "actor": "elder", "to": [0, 2], "speed": 128 },
+                    { "type": "wait", "seconds": 0.5 }
+                ]}
+            ]}
+            """),
+            host);
+
+        runner.Begin();
+        runner.Tick(0.25);
+
+        Check(player.Position.X > 0f, "the player should walk during the group, not after it");
+        Check(elder.Position.Y > 0f, "the elder should walk at the same time as the player");
+        Check(runner.Running, "the group lasts as long as its slowest child");
+
+        // The player covers ~144.9 px at 64 px/s, so the group ends just after 2.26 s.
+        runner.Tick(2.0);
+        Check(runner.Running, "the slowest walker should still be going at 2.25 s");
+
+        runner.Tick(0.1);
+        Check(runner.Finished, "the group should finish once the slowest child arrives");
+        Check(player.Position == new GridPos(4, 0).ToWorldCenter(host.TileSize), $"player should end on the cell centre, got {player.Position}");
+        Check(elder.Position == new GridPos(0, 2).ToWorldCenter(host.TileSize), $"elder should end on the cell centre, got {elder.Position}");
+        Check(elder.State == "idle", "a finished walk should settle back to idle");
+    }
+
+    private static void CutsceneParallelAnyMode()
+    {
+        var host = new FakeCutsceneHost();
+        var runner = new CutsceneRunner(
+            CutsceneJson.Deserialize("""
+            { "steps": [
+                { "type": "parallel", "mode": "any", "steps": [
+                    { "type": "wait", "seconds": 0.25 },
+                    { "type": "wait", "seconds": 5 },
+                    { "type": "wait", "seconds": 9 }
+                ]}
+            ]}
+            """),
+            host);
+
+        runner.Begin();
+        runner.Tick(0.3);
+
+        Check(runner.Finished, "any-mode should end at the first completed child");
+        Check(Math.Abs(runner.Elapsed - 0.3) < 0.001, "the abandoned children must not extend the run");
+    }
+
+    private static void CutsceneSayWaitsForDialogue()
+    {
+        var host = new FakeCutsceneHost();
+        var runner = new CutsceneRunner(
+            CutsceneJson.Deserialize("""
+            { "steps": [
+                { "type": "say", "dialogue": "intro_line" },
+                { "type": "setFlag", "flag": "after_line" }
+            ]}
+            """),
+            host);
+
+        runner.Begin();
+        runner.Tick(0.016);
+
+        Check(host.DialogueOpen, "the say step should have asked the host to open the dialogue");
+        Check(host.Log.Contains("say:intro_line:-"), $"unexpected host log: {string.Join(",", host.Log)}");
+        Check(runner.Running && !host.Vars.GetFlag("after_line"), "the cutscene must wait for the box");
+
+        host.DismissDialogue();
+        runner.Tick(0.016);
+
+        Check(runner.Finished && host.Vars.GetFlag("after_line"), "closing the box should resume the cutscene");
+
+        var unopenable = new FakeCutsceneHost { SaySucceeds = false };
+        var brokenRunner = new CutsceneRunner(
+            CutsceneJson.Deserialize("""{ "steps": [ { "type": "say", "dialogue": "missing_line" } ] }"""),
+            unopenable);
+
+        brokenRunner.Begin();
+        brokenRunner.Tick(0.016);
+
+        Check(
+            brokenRunner.Finished && brokenRunner.Error is not null && brokenRunner.Error!.Contains("missing_line"),
+            "a dialogue that will not open should be reported, not waited on");
+
+        // A host that accepts the request and never shows the box must not hang the cutscene either.
+        var silent = new FakeCutsceneHost { OpensDialogue = false };
+        var silentRunner = new CutsceneRunner(
+            CutsceneJson.Deserialize("""{ "steps": [ { "type": "say", "dialogue": "quiet_line" } ] }"""),
+            silent);
+
+        silentRunner.Begin();
+
+        // The grace clock starts on the tick after the request, so 0.1 s cannot expire it yet.
+        silentRunner.Tick(0.1);
+        Check(silentRunner.Running, "the box may still arrive on a later tick");
+
+        silentRunner.Tick(0.3);
+        Check(silentRunner.Finished, "a box that never appears should be given up on");
+        Check(silentRunner.Error is null, "giving up on an unshown box is not a load error");
+    }
+
+    private static void CutsceneMoveActorWalks()
+    {
+        var host = new FakeCutsceneHost();
+        var player = SpawnNamed(host.Actors, "player", Vec2.Zero);
+
+        var runner = new CutsceneRunner(
+            CutsceneJson.Deserialize(
+                """{ "steps": [ { "type": "moveActor", "actor": "player", "to": [3, 2], "speed": 96 } ] }"""),
+            host);
+
+        runner.Begin();
+        runner.Tick(0.25);
+
+        Check(player.Position.X > 0f && player.Position.Y > 0f, $"the walk should be under way, got {player.Position}");
+        Check(player.State == "walk", $"a walking actor should say so, got '{player.State}'");
+        Check(player.Facing == Facing.Right, $"the dominant axis is horizontal, so it should face right, got {player.Facing}");
+        Check(player.Position != new GridPos(3, 2).ToWorldCenter(host.TileSize), "a quarter second should not arrive yet");
+
+        runner.Tick(2.0);
+
+        Check(runner.Finished, "the walk should finish");
+        Check(
+            player.Position == new GridPos(3, 2).ToWorldCenter(host.TileSize),
+            $"the walk should land exactly on the cell centre, got {player.Position}");
+        Check(player.State == "idle", "arriving should return the actor to idle");
+    }
+
+    private static void CutsceneCameraPan()
+    {
+        var host = new FakeCutsceneHost { CameraPosition = Vec2.Zero };
+        var runner = new CutsceneRunner(
+            CutsceneJson.Deserialize("""{ "steps": [ { "type": "cameraPan", "to": [10, 10], "seconds": 1.0 } ] }"""),
+            host);
+
+        var target = new GridPos(10, 10).ToWorldCenter(host.TileSize);
+
+        runner.Begin();
+        runner.Tick(0.5);
+
+        Check(runner.Running, "a one second pan is not done at half a second");
+        Check(Math.Abs(host.CameraPosition.X - (target.X * 0.5f)) < 1f, $"the pan should be half way, got {host.CameraPosition}");
+
+        runner.Tick(0.5);
+
+        Check(runner.Finished, "the pan should finish after its duration");
+        Check(host.CameraPosition == target, $"the pan should land on the cell centre, got {host.CameraPosition}");
+    }
+
+    private static void CutsceneMissingActorFails()
+    {
+        var host = new FakeCutsceneHost();
+        var runner = new CutsceneRunner(
+            CutsceneJson.Deserialize(
+                """{ "steps": [ { "type": "moveActor", "actor": "ghost", "to": [1, 1] }, { "type": "setFlag", "flag": "unreached" } ] }"""),
+            host);
+
+        runner.Begin();
+        runner.Tick(0.1);
+
+        Check(runner.Finished, "a missing actor must not leave the cutscene running");
+        Check(runner.Error is not null && runner.Error!.Contains("ghost"), $"the error should name the actor, got '{runner.Error}'");
+        Check(!host.Vars.GetFlag("unreached"), "a failed step ends the cutscene instead of skipping ahead");
+    }
+
+    private static void CutsceneReplaysFromStart()
+    {
+        var host = new FakeCutsceneHost();
+        var runner = new CutsceneRunner(
+            CutsceneJson.Deserialize("""{ "steps": [ { "type": "setFlag", "flag": "a" } ] }"""),
+            host);
+
+        runner.Begin();
+        runner.Tick(0.016);
+        Check(runner.Finished, "a single instant step finishes on its first tick");
+
+        runner.Begin();
+        Check(!runner.Finished && runner.Error is null, "begin should rewind the finished and error state");
+
+        runner.Tick(0.016);
+        Check(host.Log.Count(line => line == "flag:a=True") == 2, $"each run applies its steps once, log: {string.Join(",", host.Log)}");
+    }
+
+    private static void TriggerZoneFiresOncePerEntry()
+    {
+        var latch = new TriggerLatch(2);
+
+        Check(!latch.Entered(0, inside: false), "standing on empty floor fires nothing");
+        Check(latch.Entered(0, inside: true), "walking into a zone fires it");
+        Check(!latch.Entered(0, inside: true), "staying inside must not fire again");
+
+        Check(latch.Entered(1, inside: true), "a second zone latches on its own");
+        Check(!latch.Entered(0, inside: true) && !latch.Entered(1, inside: true), "neither zone re-fires while occupied");
+
+        Check(!latch.Entered(0, inside: false), "leaving does not fire");
+        Check(latch.Entered(0, inside: true), "re-entering a zone fires it again");
+        Check(!latch.Entered(1, inside: true), "the other zone is unaffected by the first");
+
+        Check(!latch.Entered(7, inside: true), "an out-of-range index is ignored");
+        Check(!latch.Entered(-1, inside: true), "a negative index is ignored");
+    }
+
+    private static void ShippedLevelCarriesTrigger()
+    {
+        // level01.json is hand-edited authoring content; a typo in it must fail here rather than
+        // as a silent fall back to the demo level when the game opens.
+        var path = Path.Combine(EditorSession.ProjectRoot(), "levels", "level01.json");
+        var level = LevelJson.Load(path, DemoLevel.CreateCatalog());
+        var trigger = level.Actors.All.FirstOrDefault(candidate => candidate.Name == "intro_trigger");
+
+        Check(trigger?.Trigger is { CutsceneId: "intro" }, "the shipped level should carry the intro trigger");
+        Check(trigger!.Trigger!.Once, "the shipped trigger should fire once");
+        Check(trigger.Trigger.Width == 1 && trigger.Trigger.Height == 1, "the shipped trigger should be one cell");
+    }
+
+    private static void DemoCutsceneLoads()
+    {
+        var script = CutsceneJson.Load(EditorSession.ResolveCutscenePath("intro"));
+
+        Check(script.Id == "intro", $"the demo cutscene should keep its id, got '{script.Id}'");
+        Check(script.Steps.Count == 5, $"expected 5 top-level steps in the demo, got {script.Steps.Count}");
+        Check(
+            script.Steps[1] is ParallelStep { Steps.Count: 2 },
+            "the demo should walk an actor and turn another at the same time");
+    }
+
+    private static void LevelTriggerRoundTrip()
+    {
+        var map = new TileMap(4, 3, 32);
+        map.AddLayer("floor");
+
+        var level = new Level("trig", map, new ActorRegistry());
+        level.Actors.Spawn(new ActorSpawn(
+            "trigger",
+            new Vec2(48f, 48f),
+            Facing.Down,
+            "idle",
+            "proc:trigger",
+            0,
+            "zone",
+            string.Empty,
+            new TriggerZone("intro", 2, 1, Once: false)));
+
+        var json = LevelJson.Serialize(level);
+        Check(json.Contains("\"trigger\""), "the writer should emit a trigger block");
+
+        var loaded = LevelJson.Deserialize(json, new TileCatalog());
+        var actor = loaded.Actors.All.FirstOrDefault(candidate => candidate.Name == "zone");
+
+        Check(actor?.Trigger is not null, "the trigger should survive the round trip");
+        Check(actor!.Trigger!.CutsceneId == "intro", $"the cutscene id should round trip, got '{actor.Trigger.CutsceneId}'");
+        Check(actor.Trigger.Width == 2 && actor.Trigger.Height == 1, "the zone size should round trip");
+        Check(!actor.Trigger.Once, "the repeat policy should round trip");
+        var bounds = actor.Trigger.Bounds(actor.Position, 32);
+
+        Check(
+            MathF.Abs(bounds.Width - 64f) < 0.001f
+            && MathF.Abs(bounds.Height - 32f) < 0.001f
+            && MathF.Abs(bounds.Center.X - actor.Position.X) < 0.001f
+            && MathF.Abs(bounds.Center.Y - actor.Position.Y) < 0.001f,
+            $"a zone should be centred on its actor and measured in cells, got {bounds}");
+    }
+
+    private static void EditorCutsceneValidation()
+    {
+        Check(EditorSession.CutsceneExists(string.Empty), "an empty id means the actor triggers nothing");
+        Check(EditorSession.CutsceneExists("intro"), "the shipped demo cutscene should resolve");
+        Check(!EditorSession.CutsceneExists("no_such_cutscene"), "a missing file should be refused");
+        Check(!EditorSession.CutsceneExists("../levels/level01"), "a path should be refused instead of probed");
+    }
+
+    private static void RejectFormat(string json, string because)
+    {
+        try
+        {
+            CutsceneJson.Deserialize(json);
+        }
+        catch (FormatException)
+        {
+            return;
+        }
+
+        throw new InvalidOperationException($"expected a FormatException: {because}");
+    }
+
+    private static string FormatMessage(string json)
+    {
+        try
+        {
+            CutsceneJson.Deserialize(json);
+        }
+        catch (FormatException ex)
+        {
+            return ex.Message;
+        }
+
+        throw new InvalidOperationException("expected a FormatException");
+    }
+
+    private static Actor SpawnNamed(ActorRegistry registry, string name, Vec2 position) =>
+        registry.Spawn(new ActorSpawn("npc", position, Facing.Down, "idle", "proc:slime", 0, name));
+
+    /// <summary>A host that records what the runner asked for, so a cutscene can be driven headlessly.</summary>
+    private sealed class FakeCutsceneHost : ICutsceneHost
+    {
+        public List<string> Log { get; } = new();
+
+        public GameVars Vars { get; } = new();
+
+        public ActorRegistry Actors { get; } = new();
+
+        /// <summary>Conversations dismissed so far; a say step waits for this to move.</summary>
+        public int DialogueCompletions { get; private set; }
+
+        /// <summary>Set by the test to close the box, which is what resumes a say step.</summary>
+        public bool DialogueOpen { get; set; }
+
+        /// <summary>Closes the box the way a finished conversation does.</summary>
+        public void DismissDialogue()
+        {
+            DialogueOpen = false;
+            DialogueCompletions++;
+        }
+
+        public bool SaySucceeds { get; set; } = true;
+
+        public bool OpensDialogue { get; set; } = true;
+
+        public string? LastMusic { get; private set; }
+
+        public int TileSize => 32;
+
+        public Vec2 CameraPosition { get; set; }
+
+        public Actor? FindActor(string name) =>
+            Actors.FirstOrDefault(actor => string.Equals(actor.Name, name, StringComparison.Ordinal));
+
+        public bool TrySay(string dialogueId, string? nodeId)
+        {
+            Log.Add($"say:{dialogueId}:{nodeId ?? "-"}");
+
+            if (!SaySucceeds)
+            {
+                return false;
+            }
+
+            DialogueOpen = OpensDialogue;
+            return true;
+        }
+
+        public bool IsDialogueOpen => DialogueOpen;
+
+        public bool PlaySound(string id, float volume, float pitch, float pan)
+        {
+            Log.Add($"sfx:{id}");
+            return true;
+        }
+
+        public bool PlayMusic(MusicTrack track, float fadeSeconds)
+        {
+            LastMusic = track.Id;
+            Log.Add($"music:{track.Id}");
+            return true;
+        }
+
+        public void StopMusic(float fadeSeconds) => Log.Add("music:stop");
+
+        public void SetFlag(string flag, bool value)
+        {
+            Vars.SetFlag(flag, value);
+            Log.Add($"flag:{flag}={value}");
         }
     }
 

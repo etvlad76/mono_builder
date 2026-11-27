@@ -519,7 +519,7 @@ In `levels/*.json`:
 ## 14. Testing without a window
 
 `dotnet run --project src/Engine.Runtime/Engine.Runtime.csproj -- --selftest` runs
-`Engine.Runtime/Diagnostics/SelfTest.cs` (47 cases). Add one by writing a method and registering it:
+`Engine.Runtime/Diagnostics/SelfTest.cs` (62 cases). Add one by writing a method and registering it:
 
 ```csharp
 Run("ui layout: my case", MyCase);
@@ -563,9 +563,15 @@ file, so timing, fades and voice policy are testable without a sound card. None 
   onto the level JSON.
 - **Close the game before `dotnet build`** — the running process locks `Engine.Core.dll`.
 - **Key injection** for a live check: `.captures/press.ps1 -Key e|space|enter|up|down|esc` for one
-  gameplay key, `.captures/keys.ps1 -Keys f1|f5|ctrl+s|tab` for chords,
-  `.captures/shot.ps1 -Out .captures/x.png` to capture the client area. The window can take a few
-  seconds to appear; both key scripts answer `no window` (exit 1) if it is not up yet.
+  gameplay key, `.captures/hold.ps1 -Key d -Milliseconds 1200` to hold a key long enough to walk,
+  `.captures/keys.ps1 -Keys f1|f5|ctrl+s|tab` for chords, `.captures/type.ps1 -Text intro -Enter`
+  for text fields, `.captures/shot.ps1 -Out .captures/x.png [-ClickX n -ClickY n]` to click and
+  capture the client area, and `.captures/zoom.ps1 -In x.png -X n -Y n -Out y.png` to magnify a
+  region for inspection. The window can take a few seconds to appear; the key scripts answer
+  `no window` (exit 1) if it is not up yet.
+- **Arrow keys are extended keys.** Synthetic input has to press them with
+  `KEYEVENTF_EXTENDEDKEY` (`0x0001`); without it SDL sees a numpad key and the game ignores it.
+  `.captures/hold.ps1` does this, so `-Key right` works while `press.ps1 -Key right` may not.
 
 ---
 
@@ -600,10 +606,92 @@ if errorlevel 1 pause
   folder silently falls back to the demo level with no dialogue files.
 - It runs the **current source** through the SDK on every click, so there is never a stale binary
   to launch and nothing to rebuild by hand after pulling or editing.
-- Arguments pass through: `MonoBuilder.cmd --selftest` runs the 47 headless cases from section 14.
+- Arguments pass through: `MonoBuilder.cmd --selftest` runs the 62 headless cases from section 14.
 - A non-zero exit pauses, so compile errors and crash messages stay on screen instead of vanishing
   with the console window.
 - It is a wrapper, not a build output: it produces no executable of its own, adds nothing to the
   shipped game, and needs no `bin/` cleanup. If the game will not launch, the cause is in the code
   or the SDK - run `dotnet build MonoBuilder.slnx` first, and remember the running game locks
   `Engine.Core.dll` (closing it is required before the next build).
+
+---
+
+## 18. Cutscenes and trigger zones
+
+A cutscene is a JSON step list in `cutscenes/<id>.json`. A **trigger zone** is an actor carrying a
+`trigger` block; walking the player into it starts the cutscene. The runner lives in
+`Engine.Core/Cutscene/`, so every case below plays headlessly in the self test.
+
+### 18.1 Step format
+
+One recursive rule: **every node is an object with a `type`**, and containers carry `steps`. The
+top level is an implicit sequence.
+
+```json
+{
+  "id": "intro",
+  "steps": [
+    { "type": "cameraPan", "to": [17, 9], "seconds": 0.8 },
+    { "type": "parallel", "steps": [
+        { "type": "moveActor", "actor": "elder_01", "to": [14, 9], "speed": 64 },
+        { "type": "faceActor", "actor": "player", "facing": "left" }
+    ]},
+    { "type": "say", "dialogue": "elder_intro" },
+    { "type": "setFlag", "flag": "saw_intro" }
+  ]
+}
+```
+
+| Type | Fields | Waits for |
+|---|---|---|
+| `sequence` | `steps` | every child, in order |
+| `parallel` | `steps`, `mode` (`all` default, `any`) | the slowest child, or the first in `any` |
+| `moveActor` | `actor`, `to` `[x,y]`, `speed` (px/s, default 96) | arrival at the cell centre |
+| `faceActor` | `actor`, `facing` | nothing |
+| `playAnimation` | `actor`, `state`, `seconds` (0 holds) | the duration, then restores the state |
+| `say` | `dialogue`, `node` (optional) | the dialogue box being dismissed |
+| `wait` | `seconds` | the duration |
+| `cameraPan` | `to` `[x,y]`, `seconds` | arrival |
+| `playSound` | `sound`, `volume`, `pitch`, `pan` | nothing (a dropped voice is normal) |
+| `playMusic` | `track`, `bpm`, `beatsPerBar`, `offset`, `loopSeconds`, `volume`, `loop`, `fade` | nothing |
+| `stopMusic` | `fade` | nothing |
+| `setFlag` / `clearFlag` | `flag`, `value` | nothing |
+
+`moveActor` is a straight-line tween: cutscenes place characters, they do not solve navigation, so
+tile solidity is not consulted. A bare array where a step belongs is refused with the parallel
+spelling, because "an array means together" is invisible in review.
+
+### 18.2 Trigger zones
+
+```json
+{
+  "name": "intro_trigger",
+  "typeId": "trigger",
+  "skinId": "proc:trigger",
+  "x": 624,
+  "y": 304,
+  "facing": "Down",
+  "state": "idle",
+  "layer": 0,
+  "trigger": { "cutscene": "intro", "size": [1, 1], "once": true }
+}
+```
+
+- The zone is a rectangle centred on the actor, `size` cells across, so it stays grid-aligned.
+- `once` records firing in `GameVars` as `cutscene:<actor name>`; playtests start armed again.
+- A zone fires on **entry**. Walking out re-arms an `every time` zone; a `once` zone stays spent
+  for the rest of the playtest, so standing inside a zone never loops a cutscene.
+- In the editor the CUTSCENE row both assigns and clears the trigger: type an id and the actor
+  becomes a zone, clear it and it becomes a plain actor. No separate "is trigger" flag exists.
+  The TRIGGER row toggles `ONCE` / `REPEAT` (meaning per entry) and only appears on a zone; the
+  wording avoids `EVERY TIME`, which overflowed the panel and truncated.
+- Zones are outlined in the editor and invisible in play. One cutscene runs at a time; the player
+  loses input, not simulation, while it plays.
+
+### 18.3 The seam
+
+`ICutsceneHost` is implemented by `PlaytestScene` itself (tile size, camera, actor lookup, `TrySay`,
+`DialogueCompletions`, audio, flags), and `CutsceneDirector` handles load/tick/failure. A cutscene
+`say` waits on a **completion count**, not on "is the box open now", so a line dismissed inside one
+frame still ends the step. Runtime failures (missing actor, unopenable dialogue) set
+`CutsceneRunner.Error`, abort the run, and land in the status bar.

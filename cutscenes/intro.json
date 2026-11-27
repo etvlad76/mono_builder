@@ -1,0 +1,16 @@
+{
+  "id": "intro",
+  "steps": [
+    { "type": "cameraPan", "to": [17, 9], "seconds": 0.8 },
+    {
+      "type": "parallel",
+      "steps": [
+        { "type": "moveActor", "actor": "elder_01", "to": [14, 9], "speed": 64 },
+        { "type": "faceActor", "actor": "player", "facing": "left" }
+      ]
+    },
+    { "type": "say", "dialogue": "elder_intro" },
+    { "type": "setFlag", "flag": "saw_intro" },
+    { "type": "cameraPan", "to": [15, 9], "seconds": 0.6 }
+  ]
+}

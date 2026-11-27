@@ -1,6 +1,7 @@
 using Engine.Core.Actors;
 using Engine.Core.Animation;
 using Engine.Core.Audio;
+using Engine.Core.Cutscene;
 using Engine.Core.Dialogue;
 using Engine.Core.Input;
 using Engine.Core.Maths;
@@ -9,6 +10,7 @@ using Engine.Core.Skin;
 using Engine.Core.States;
 using Engine.Core.Time;
 using Engine.Core.Ui;
+using Engine.Runtime.Cutscene;
 using Engine.Runtime.Editor;
 using Engine.Runtime.Graphics;
 using Microsoft.Xna.Framework;
@@ -27,7 +29,7 @@ namespace Engine.Runtime.Scenes;
 /// simulating behind the box, and only input is held back.
 /// </para>
 /// </summary>
-public sealed class PlaytestScene : GameState, IDrawableState, IScreenDrawableState
+public sealed class PlaytestScene : GameState, IDrawableState, IScreenDrawableState, ICutsceneHost
 {
     private const float MoveSpeed = 96f;
     private const float InteractRange = 72f;
@@ -41,7 +43,13 @@ public sealed class PlaytestScene : GameState, IDrawableState, IScreenDrawableSt
     private readonly ActorAnimationSystem _animations = new();
     private readonly GameVars _vars = new();
     private readonly ActorId? _playerId;
-    private readonly Camera2D _camera;
+    private readonly CutsceneDirector _cutscenes;
+    private readonly Actor[] _triggers;
+    private readonly TriggerLatch _triggerEntrances;
+
+    private Camera2D _camera;
+    private DialogueRunner? _activeDialogue;
+    private int _dialogueCompletions;
 
     public PlaytestScene(EditorSession session, StateStack stack, IInputSource input, AudioDirector? audio = null)
     {
@@ -52,6 +60,12 @@ public sealed class PlaytestScene : GameState, IDrawableState, IScreenDrawableSt
 
         _level = session.CloneForPlaytest();
         _playerId = _level.Actors.ByType("player").FirstOrDefault()?.Id;
+
+        // The level is a private clone that nothing mutates structurally during a playtest, so the
+        // trigger list and its zones are read once instead of scanned on every frame.
+        _triggers = _level.Actors.Active.Where(actor => actor.Trigger is not null).ToArray();
+        _triggerEntrances = new TriggerLatch(_triggers.Length);
+        _cutscenes = new CutsceneDirector(this);
 
         // Frame the middle of the level. Identity would put the world origin at the screen
         // centre, which shifts every level down and to the right by half a viewport.
@@ -83,6 +97,14 @@ public sealed class PlaytestScene : GameState, IDrawableState, IScreenDrawableSt
         // the track never diverge. A pause stops both (the overlay pauses the director).
         _audio?.Update(time.DeltaSeconds);
 
+        // A conversation that has finished and left the stack counts as one completion; that count
+        // is what a cutscene "say" step waits for, so it never has to poll the box itself.
+        if (_activeDialogue is { Finished: true } && _stack.Top is not DialogueOverlay)
+        {
+            _activeDialogue = null;
+            _dialogueCompletions++;
+        }
+
         var input = _input.Current;
 
         // An overlay (dialogue box) owns input while it sits on top. Gameplay keeps simulating so
@@ -105,9 +127,17 @@ public sealed class PlaytestScene : GameState, IDrawableState, IScreenDrawableSt
             return;
         }
 
+        _cutscenes.Tick(time.DeltaSeconds);
+
         if (_playerId is { } id && _level.Actors.TryGet(id, out var player))
         {
-            UpdatePlayer(player, input, time);
+            // A running cutscene owns the actors and the camera; the player gets input back when
+            // it ends, which is the same rule the dialogue box follows for only one of the two.
+            if (!_cutscenes.IsRunning)
+            {
+                UpdatePlayer(player, input, time);
+                CheckTriggers(player);
+            }
         }
 
         _animations.Update(_level.Actors, time);
@@ -136,7 +166,11 @@ public sealed class PlaytestScene : GameState, IDrawableState, IScreenDrawableSt
     /// Leaving gameplay silences the track at once instead of fading: a fade needs updates to
     /// finish, and the editor does not drive the audio director.
     /// </summary>
-    public override void Exit() => _audio?.StopMusic();
+    public override void Exit()
+    {
+        _cutscenes.Stop();
+        _audio?.StopMusic();
+    }
 
     /// <summary>
     /// A bar-long progress line plus a square that shrinks on every beat - visible proof that the
@@ -194,9 +228,83 @@ public sealed class PlaytestScene : GameState, IDrawableState, IScreenDrawableSt
             return false;
         }
 
+        _activeDialogue = runner;
         _stack.Push(new DialogueOverlay(runner, _stack, _input));
         return true;
     }
+
+    /// <summary>
+    /// The cutscene host contract, implemented by the scene itself: it is the only object that owns
+    /// the cloned level, the camera, the audio director and the dialogue stack, so a separate
+    /// adapter would only forward every call.
+    /// </summary>
+    int ICutsceneHost.TileSize => _level.Map.TileSize;
+
+    Vec2 ICutsceneHost.CameraPosition
+    {
+        get => _camera.Position;
+        set => _camera = new Camera2D(value, _camera.Zoom);
+    }
+
+    int ICutsceneHost.DialogueCompletions => _dialogueCompletions;
+
+    bool ICutsceneHost.IsDialogueOpen => _stack.Top is DialogueOverlay;
+
+    Actor? ICutsceneHost.FindActor(string name) =>
+        _level.Actors.Active.FirstOrDefault(actor => string.Equals(actor.Name, name, StringComparison.Ordinal));
+
+    bool ICutsceneHost.TrySay(string dialogueId, string? nodeId) => PlayDialogue(dialogueId, nodeId);
+
+    bool ICutsceneHost.PlaySound(string id, float volume, float pitch, float pan) =>
+        _audio?.PlaySfx(id, volume, pitch, pan) ?? false;
+
+    bool ICutsceneHost.PlayMusic(MusicTrack track, float fadeSeconds) =>
+        _audio?.PlayMusic(track, fadeSeconds) ?? false;
+
+    void ICutsceneHost.StopMusic(float fadeSeconds) => _audio?.StopMusic(fadeSeconds);
+
+    void ICutsceneHost.SetFlag(string flag, bool value) => _vars.SetFlag(flag, value);
+
+    /// <summary>
+    /// Starts the first zone the player is standing in. One cutscene at a time, and a
+    /// <c>once</c> zone is remembered through the same session flags dialogue writes - so a
+    /// playtest always starts with its triggers armed.
+    /// </summary>
+    private void CheckTriggers(Actor player)
+    {
+        var tileSize = _level.Map.TileSize;
+
+        for (var i = 0; i < _triggers.Length; i++)
+        {
+            var trigger = _triggers[i];
+            var zone = trigger.Trigger!;
+            var inside = zone.Bounds(trigger.Position, tileSize).Contains(player.Position);
+
+            // One report per entry: staying inside does not re-fire, leaving arms the zone again.
+            if (!_triggerEntrances.Entered(i, inside) || zone.CutsceneId.Length == 0)
+            {
+                continue;
+            }
+
+            if (_cutscenes.Play(zone.CutsceneId))
+            {
+                // Only a cutscene that actually loaded spends the once-per-playtest flag, so a
+                // broken file can be fixed and re-run by walking out of the zone and back in.
+                if (zone.Once)
+                {
+                    _vars.SetFlag(FiredFlag(trigger.Name), true);
+                }
+            }
+            else
+            {
+                _session.Note(_cutscenes.LastError ?? $"cutscene '{zone.CutsceneId}' failed");
+            }
+
+            return;
+        }
+    }
+
+    private static string FiredFlag(string name) => $"cutscene:{name}";
 
     private void UpdatePlayer(Actor player, in InputSnapshot input, in FrameTime time)
     {

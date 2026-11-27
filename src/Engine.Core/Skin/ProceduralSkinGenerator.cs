@@ -32,7 +32,8 @@ public static class ProceduralSkinGenerator
             return SkinBodyStyle.Blob;
         }
 
-        if (lower.Contains("crate") || lower.Contains("chest") || lower.Contains("box") || lower.Contains("door"))
+        if (lower.Contains("crate") || lower.Contains("chest") || lower.Contains("box") || lower.Contains("door")
+            || lower.Contains("trigger"))
         {
             return SkinBodyStyle.Box;
         }

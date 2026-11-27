@@ -152,6 +152,16 @@ public sealed class EditorScene : GameState, IDrawableState, IScreenDrawableStat
         {
             renderer.DrawOutline(CellRect(map.CellAt(selected.Position), map), new Color(120, 220, 255));
         }
+
+        // Trigger zones are invisible in play, so they are outlined here: an authored zone must
+        // never be a thing you cannot see while authoring it.
+        foreach (var actor in _session.Level.Actors.Active)
+        {
+            if (actor.Trigger is { } zone && !string.IsNullOrEmpty(zone.CutsceneId))
+            {
+                renderer.DrawOutline(zone.Bounds(actor.Position, map.TileSize), new Color(246, 202, 94, 130));
+            }
+        }
     }
 
     public void DrawScreen(SpriteRenderer renderer)
@@ -256,6 +266,15 @@ public sealed class EditorScene : GameState, IDrawableState, IScreenDrawableStat
                 case InspectorField.Layer:
                     actor.Layer = (actor.Layer + 1) % 4;
                     _session.Touch();
+                    break;
+
+                case InspectorField.Once:
+                    if (actor.Trigger is { } zone)
+                    {
+                        actor.Trigger = zone with { Once = !zone.Once };
+                        _session.Touch();
+                    }
+
                     break;
 
                 case InspectorField.TypeId:
@@ -428,7 +447,7 @@ public sealed class EditorScene : GameState, IDrawableState, IScreenDrawableStat
             return;
         }
 
-        if (_inspector.Commit(actor, _session.SkinExists, EditorSession.DialogueExists))
+        if (_inspector.Commit(actor, _session.SkinExists, EditorSession.DialogueExists, EditorSession.CutsceneExists))
         {
             _session.Touch();
         }
@@ -445,6 +464,7 @@ public sealed class EditorScene : GameState, IDrawableState, IScreenDrawableStat
         InspectorField.Name => actor.Name,
         InspectorField.SkinId => actor.SkinId,
         InspectorField.Dialogue => actor.DialogueId,
+        InspectorField.Cutscene => actor.Trigger?.CutsceneId ?? string.Empty,
         InspectorField.State => actor.State,
         _ => string.Empty,
     };

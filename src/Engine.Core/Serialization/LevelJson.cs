@@ -117,7 +117,8 @@ public static class LevelJson
                     Text(actor, "skinId"),
                     Number(actor, "layer"),
                     Text(actor, "name") ?? string.Empty,
-                    Text(actor, "dialogueId") ?? string.Empty));
+                    Text(actor, "dialogueId") ?? string.Empty,
+                    ReadTrigger(actor)));
             }
         }
 
@@ -238,6 +239,17 @@ public static class LevelJson
             json.Append("      \"dialogueId\": ").Append(Quote(actor.DialogueId)).Append(",\n");
         }
 
+        // A trigger is written as a nested block so the actor stays a plain actor with one extra
+        // optional concept, exactly like dialogueId.
+        if (actor.Trigger is { } trigger && !string.IsNullOrWhiteSpace(trigger.CutsceneId))
+        {
+            json.Append("      \"trigger\": {\n");
+            json.Append("        \"cutscene\": ").Append(Quote(trigger.CutsceneId)).Append(",\n");
+            json.Append("        \"size\": [").Append(Math.Max(1, trigger.Width)).Append(", ").Append(Math.Max(1, trigger.Height)).Append("],\n");
+            json.Append("        \"once\": ").Append(trigger.Once ? "true" : "false").Append('\n');
+            json.Append("      },\n");
+        }
+
         json.Append("      \"x\": ").Append(Decimal(actor.Position.X)).Append(",\n");
         json.Append("      \"y\": ").Append(Decimal(actor.Position.Y)).Append(",\n");
         json.Append("      \"facing\": ").Append(Quote(actor.Facing.ToString())).Append(",\n");
@@ -332,8 +344,43 @@ public static class LevelJson
             _ => fallback,
         };
 
-    private static string Quote(string? value) => JsonSerializer.Serialize(value ?? string.Empty);
+    /// <summary>Reads an actor's optional trigger block; a block without a cutscene id is ignored.</summary>
+    private static TriggerZone? ReadTrigger(JsonElement actor)
+    {
+        if (Property(actor, "trigger") is not { ValueKind: JsonValueKind.Object } block)
+        {
+            return null;
+        }
 
+        var cutscene = Text(block, "cutscene");
+
+        if (string.IsNullOrWhiteSpace(cutscene))
+        {
+            return null;
+        }
+
+        return new TriggerZone(
+            cutscene!.Trim(),
+            Math.Max(1, ArrayItem(block, "size", 0, 1)),
+            Math.Max(1, ArrayItem(block, "size", 1, 1)),
+            Bool(block, "once", true));
+    }
+
+    /// <summary>One number out of an authored pair such as <c>"size": [2, 1]</c>, with a fallback.</summary>
+    private static int ArrayItem(JsonElement element, string name, int index, int fallback)
+    {
+        if (Property(element, name) is { ValueKind: JsonValueKind.Array } array
+            && array.GetArrayLength() > index
+            && array[index] is { ValueKind: JsonValueKind.Number } value
+            && value.TryGetInt32(out var number))
+        {
+            return number;
+        }
+
+        return fallback;
+    }
+
+    private static string Quote(string? value) => JsonSerializer.Serialize(value ?? string.Empty);
     private static string Decimal(float value) => value.ToString("0.###", CultureInfo.InvariantCulture);
 
     private static Facing ParseFacing(string? value) =>

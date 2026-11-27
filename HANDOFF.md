@@ -37,7 +37,7 @@ dotnet build MonoBuilder.slnx                 # expect 0 errors, 0 warnings
 
 # Headless self test (no window, no graphics device):
 dotnet run --project src/Engine.Runtime/Engine.Runtime.csproj --no-build -- --selftest
-# -> "47 passed, 0 failed"
+# -> "62 passed, 0 failed"
 
 # Regenerate the procedural placeholder skins and exit:
 src/Engine.Runtime/bin/Debug/net8.0/Engine.Runtime.exe --dump-skins <absolute dir>
@@ -143,8 +143,10 @@ coordinates equal world coordinates**. Handy targets:
 
 - crate cell (17,9) → client `(560,304)`
 - palette rows: x 8..192, first header y 32, rows 26 px tall
-- inspector rows: x 732..948; NAME y 58, TYPE 96, SKIN 134, DIALOGUE 172, FACING 210,
-  STATE 248, LAYER 286, DELETE 324 (each 38 px tall, 330 px total inside the 528 px panel)
+- inspector rows: x 732..948; NAME y 58, TYPE 96, SKIN 134, DIALOGUE 172, CUTSCENE 210,
+  TRIGGER 248 (only when the actor is a trigger), FACING 286, STATE 324, LAYER 362, DELETE 400
+  (each 38 px tall, 438 px total inside the 528 px panel; without the TRIGGER row every later
+  row moves up by one)
 
 ### Controls
 
@@ -164,6 +166,8 @@ coordinates equal world coordinates**. Handy targets:
 | Esc | Cancel the field |
 | FACING row click | Cycle down → left → right → up |
 | LAYER row click | Cycle 0..3 |
+| CUTSCENE row click | Type a cutscene id: the actor becomes a trigger zone (empty clears it) |
+| TRIGGER row click | Toggle the zone between once and every time |
 | DELETE ACTOR row click | Despawn the selected actor |
 
 Editor commits validate both text rules the same way (`EditorInspector.Commit` sets `Error` and
@@ -250,6 +254,9 @@ Reader rules (`LevelJson.Deserialize`):
   `width`/`height` is a `FormatException`; `facing` falls back to `Down`, `state` to `idle`.
 - If you add a field, update **both** the writer (`AppendActor` / `AppendLayer` / `AppendMusic`) and
   the readers.
+- `trigger` is an optional nested block (`cutscene`, `size`, `once`), read by `ReadTrigger`. It is
+  written only when the block names a cutscene, and a block without one reads back as no trigger.
+  See section 12.
 - `music` is read by `ReadMusic`: `track` is the only required field, a block without one is
   silence, and missing values fall back to 120 BPM, 4 beats per bar, volume 0.7 and looping on.
 
@@ -555,3 +562,55 @@ than swallowing the last beat.
 8. An editor row or catalog so a level's track is picked rather than hand-typed.
 9. A position-following audio backend (`Song`/`MediaPlayer` or a decoder that reports position)
    behind `IAudioBackend` if beat drift ever matters in practice.
+
+---
+
+## 12. Cutscenes and trigger zones
+
+A cutscene is a step list in `cutscenes/<id>.json`; a trigger zone is an **actor with a `trigger`
+block**, and walking the player into it starts the cutscene. Full authoring reference is `DEV.md`
+section 18; this is the state of it.
+
+| Piece | Where |
+|---|---|
+| Step model, reader, runner, host seam | `Engine.Core/Cutscene/` (pure C#, headless-testable) |
+| Load / tick / failure reporting | `Engine.Runtime/Cutscene/CutsceneDirector.cs` |
+| Host implementation | `PlaytestScene` (`ICutsceneHost`, explicit implementation) |
+| Content | `cutscenes/intro.json`, plus `intro_trigger` in `levels/level01.json` |
+| Editor surface | palette row `trigger`; inspector rows `CUTSCENE` and `TRIGGER` |
+
+Behaviour worth knowing before changing it:
+
+- **One rule for the format:** every node is an object with a `type`; containers carry `steps`; the
+  top level is an implicit sequence. `parallel` defaults to `mode: "all"`, and `mode: "any"` ends
+  the group at the first child.
+- **`say` waits on a counter, not on the box.** `ICutsceneHost.DialogueCompletions` is bumped by
+  `PlaytestScene` when a finished `DialogueOverlay` leaves the stack, so a line answered inside one
+  frame cannot be missed. A box that is accepted but never appears is abandoned after 0.25 s.
+- **Failures abort the run** and land in the status bar: an unknown actor name or an unloadable
+  dialogue sets `CutsceneRunner.Error` and ends the scene rather than skipping ahead.
+- **`moveActor` is a straight-line tween.** No pathfinding, no tile solidity - cutscenes place
+  actors, they do not navigate. Actors still animate, because `ActorAnimationSystem` keeps running
+  on positions the runner writes.
+- **Triggers fire one at a time,** only while no cutscene is running, and `once` is remembered as
+  the session flag `cutscene:<actor name>`, so a playtest always starts armed.
+- **The player loses input, not simulation,** while a cutscene runs - the same split the dialogue
+  box uses.
+
+### What was exercised on 2026-11-27
+
+Driven against the real window through `.captures` (F5, held keys, client-area captures):
+
+- The editor opens `level01.json` clean; the palette shows `TRIGGER`, and cell (19,9) carries an
+  amber one-cell zone outline that stays visible when nothing is selected.
+- Typing `intro` into an actor's CUTSCENE row turned `slime_01` into a trigger (outline and TRIGGER
+  row appeared); clearing the row removed both. Nothing was saved, so the shipped level is intact.
+- F5, then walking right into cell (19,9), played the whole scene: opening camera pan, the elder's
+  parallel walk and the player's turn, the dialogue box blocking the run, then the trailing
+  `setFlag` and closing pan. HUD flags ended `CUTSCENE:INTRO_TRIGGER MET_ELDER SAW_INTRO`, and the
+  conversation's own effect reached `APPLE 3/3`.
+- Standing inside the zone, and leaving then returning, did not retrigger it (`once`).
+- The TRIGGER row toggled `ONCE` -> `REPEAT` -> `ONCE`. The wording is `REPEAT  (CLICK)` because
+  `EVERY TIME  (CLICK)` overflowed the 216 px panel and was being truncated to `EVERY TIME (CLI..`.
+
+Screenshots of each step are under `.captures/cs-*.png` (gitignored).

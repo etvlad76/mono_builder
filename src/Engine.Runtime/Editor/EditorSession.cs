@@ -150,6 +150,32 @@ public sealed class EditorSession
     public static string ResolveDialoguePath(string? fileId) =>
         Path.Combine(ProjectRoot(), "dialogues", (fileId ?? string.Empty).Trim() + ".json");
 
+    /// <summary>Full path of a cutscene file id, e.g. <c>intro</c> → <c>cutscenes/intro.json</c>.</summary>
+    public static string ResolveCutscenePath(string? fileId) =>
+        Path.Combine(ProjectRoot(), "cutscenes", (fileId ?? string.Empty).Trim() + ".json");
+
+    /// <summary>
+    /// Whether a cutscene id resolves to a file. An empty id means "this actor triggers nothing",
+    /// and anything that looks like a path is refused rather than probed - the same rules the
+    /// DIALOGUE row follows, so the inspector cannot be used to read arbitrary files.
+    /// </summary>
+    public static bool CutsceneExists(string? fileId)
+    {
+        var id = (fileId ?? string.Empty).Trim();
+
+        if (id.Length == 0)
+        {
+            return true;
+        }
+
+        if (id.Contains('/') || id.Contains('\\') || id.Contains("..", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return File.Exists(Path.Combine(ProjectRoot(), "cutscenes", id + ".json"));
+    }
+
     /// <summary>
     /// Whether a dialogue id resolves to a file. An empty id means "this actor says nothing" and
     /// is always valid; anything that looks like a path is refused rather than probed.

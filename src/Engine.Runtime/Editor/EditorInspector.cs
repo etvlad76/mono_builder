@@ -11,6 +11,8 @@ public enum InspectorField
     TypeId,
     SkinId,
     Dialogue,
+    Cutscene,
+    Once,
     State,
     Facing,
     Layer,
@@ -74,7 +76,8 @@ public sealed class EditorInspector
     public bool Commit(
         Actor actor,
         Func<string, bool>? skinExists = null,
-        Func<string, bool>? dialogueExists = null)
+        Func<string, bool>? dialogueExists = null,
+        Func<string, bool>? cutsceneExists = null)
     {
         Error = null;
 
@@ -118,6 +121,29 @@ public sealed class EditorInspector
                 actor.DialogueId = value;
                 break;
 
+            case InspectorField.Cutscene:
+            {
+                // One row does both jobs: typing an id makes the actor a trigger, clearing it
+                // turns the trigger back into a plain actor. No separate "is trigger" toggle.
+                if (value.Length > 0 && cutsceneExists is not null && !cutsceneExists(value))
+                {
+                    Error = $"unknown cutscene '{value}'";
+                    return false;
+                }
+
+                if (value.Length == 0)
+                {
+                    changed = actor.Trigger is not null;
+                    actor.Trigger = null;
+                    break;
+                }
+
+                var zone = actor.Trigger ?? new TriggerZone(value);
+                changed = zone.CutsceneId != value;
+                actor.Trigger = zone with { CutsceneId = value };
+                break;
+            }
+
             case InspectorField.State:
                 changed = actor.State != value;
                 actor.State = value;
@@ -152,6 +178,24 @@ public sealed class EditorInspector
         y += RowHeight;
         rows.Add(Row(x, y, width, "DIALOGUE", InspectorField.Dialogue, actor.DialogueId, editable: true));
         y += RowHeight;
+        rows.Add(Row(x, y, width, "CUTSCENE", InspectorField.Cutscene, actor.Trigger?.CutsceneId ?? string.Empty, editable: true));
+        y += RowHeight;
+
+        // Only a trigger has a repeat policy, so the row appears once the actor is one.
+        if (actor.Trigger is { } zone)
+        {
+            rows.Add(Row(
+                x,
+                y,
+                width,
+                "TRIGGER",
+                InspectorField.Once,
+                // "EVERY TIME" is 19 characters and the panel fits 16, so the row truncated to
+                // "EVERY TIME (CLI.."; "REPEAT" says the same thing and fits.
+                zone.Once ? "ONCE  (CLICK)" : "REPEAT  (CLICK)",
+                editable: false));
+            y += RowHeight;
+        }
         rows.Add(Row(x, y, width, "FACING", InspectorField.Facing, actor.Facing.ToString().ToUpperInvariant() + "  (CLICK)", editable: false));
         y += RowHeight;
         rows.Add(Row(x, y, width, "STATE", InspectorField.State, actor.State, editable: true));
