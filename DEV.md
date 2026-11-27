@@ -580,3 +580,30 @@ Not bugs, not scaffolding — decisions. Add them only when a real caller needs 
 - No dialogue writer/serializer: files are hand-authored, and that is the authoring workflow.
 - No MP3/OGG decoding (WAV only), positional audio, filters/reverb, SFX fade-out, per-level cue
   sheet, or editor music picker. Add them when a real caller needs them, not before.
+
+---
+
+## 17. Running the app: `MonoBuilder.cmd`
+
+`MonoBuilder.cmd` in the repo root is there purely for the developer's convenience: double-click it
+and the game starts, without remembering the `dotnet run` spelling or the `bin/Debug/net8.0` path.
+
+```bat
+@echo off
+cd /d "%~dp0"
+dotnet run --project "src\Engine.Runtime\Engine.Runtime.csproj" -c Debug -- %*
+if errorlevel 1 pause
+```
+
+- It changes to the repo root first. That is what lets `EditorSession.ProjectRoot()` find
+  `MonoBuilder.slnx` and therefore `levels/` and `dialogues/` - launching the exe from an unrelated
+  folder silently falls back to the demo level with no dialogue files.
+- It runs the **current source** through the SDK on every click, so there is never a stale binary
+  to launch and nothing to rebuild by hand after pulling or editing.
+- Arguments pass through: `MonoBuilder.cmd --selftest` runs the 47 headless cases from section 14.
+- A non-zero exit pauses, so compile errors and crash messages stay on screen instead of vanishing
+  with the console window.
+- It is a wrapper, not a build output: it produces no executable of its own, adds nothing to the
+  shipped game, and needs no `bin/` cleanup. If the game will not launch, the cause is in the code
+  or the SDK - run `dotnet build MonoBuilder.slnx` first, and remember the running game locks
+  `Engine.Core.dll` (closing it is required before the next build).

@@ -42,7 +42,13 @@ dotnet run --project src/Engine.Runtime/Engine.Runtime.csproj --no-build -- --se
 # Regenerate the procedural placeholder skins and exit:
 src/Engine.Runtime/bin/Debug/net8.0/Engine.Runtime.exe --dump-skins <absolute dir>
 
-# Play:
+# Play - easiest for a developer on this machine: double-click MonoBuilder.cmd in the repo root.
+#   Dev convenience only: it cd's to the repo root and runs `dotnet run` on the current source,
+#   passes arguments through (`MonoBuilder.cmd --selftest`), and pauses on failure so a compile
+#   error stays readable. Not a build artifact and not shipped - see DEV.md section 17.
+dotnet run --project src/Engine.Runtime/Engine.Runtime.csproj      # the same thing from a shell
+
+# Play the already-built output directly (skips the SDK build step):
 powershell.exe -NoProfile -Command "Start-Process -FilePath 'src/Engine.Runtime/bin/Debug/net8.0/Engine.Runtime.exe' -WorkingDirectory (Get-Location).Path"
 ```
 
